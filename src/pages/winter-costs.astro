@@ -199,9 +199,14 @@ const INVOICES = [
   type Inv = Record<(typeof INV)[number], string>;
   const noInvoices = (): Inv => ({ ftsBase: "", ftsExtra: "", sdBase: "", sdExtra: "" });
   let invoices: Inv = noInvoices();
-  // Follow the Smoke is not VAT registered. Its rates in the data file include VAT, so VAT comes off here, per head, to the penny.
+  // Follow the Smoke is not VAT registered. Its rates in the data file include VAT, so VAT comes off here.
+  // It comes off each invoice line (number of guests x rate), rounded to the penny, which is how their invoices arrive.
+  // Worked in whole pence so a half penny always rounds up.
   const p2 = (n: number) => Math.round(n * 100) / 100;
-  const ftsRate = (incVat: number) => p2(incVat / (1 + R.ftsVatRate));
+  const ftsLine = (n: number, incVat: number) => {
+    const tenths = n * Math.round(incVat * 100) * 10, per = Math.round((1 + R.ftsVatRate) * 10);   // pence x 10, and 12 for 20% VAT
+    return Math.floor((2 * tenths + per) / (2 * per)) / 100;
+  };
   let openId: string | null = null;      // the saved wedding currently open, if any
   let filter = "all";
 
@@ -219,10 +224,10 @@ const INVOICES = [
     const y = R.years[s.year], inc = R.includedGuests;
     const rows: { label: string; detail: string; paid: number; fts: number; sd: number; lodge: number }[] = [];
     const add = (label: string, detail: string, paid: number, fts: number, sd: number) => rows.push({ label, detail, paid, fts: p2(fts), sd: p2(sd), lodge: p2(paid - p2(fts) - p2(sd)) });
-    add(`Package for ${inc} guests`, `${R.dayTypes.find((d: any) => d.id === s.day).label}, ${s.year}`, y.package[s.day], inc * ftsRate(y.package.ftsPerHead), inc * y.package.sdPerHead);
+    add(`Package for ${inc} guests`, `${R.dayTypes.find((d: any) => d.id === s.day).label}, ${s.year}`, y.package[s.day], ftsLine(inc, y.package.ftsPerHead), inc * y.package.sdPerHead);
     for (const g of R.guestTypes) {
       const n = s[g.id], x = y.extras[g.id];
-      if (n > 0) add(`${g.label}: ${g.child ? "children" : "adults"}`, `${n} at ${money(x.price)}`, n * x.price, n * ftsRate(x.fts), n * x.sd);
+      if (n > 0) add(g.label, `${n} at ${money(x.price)}`, n * x.price, ftsLine(n, x.fts), n * x.sd);
     }
     const sum = (k: "paid" | "fts" | "sd" | "lodge", from = 0) => p2(rows.slice(from).reduce((t, r) => t + r[k], 0));
     return { rows, paid: sum("paid"), fts: sum("fts"), sd: sum("sd"), lodge: sum("lodge"), extras: sum("paid", 1),
@@ -234,11 +239,12 @@ const INVOICES = [
   // what each invoice should say, in words
   function expected(s: any, id: (typeof INV)[number]) {
     const y = R.years[s.year], fts = id.startsWith("fts");
-    if (id.endsWith("Base")) return `${R.includedGuests} guests at ${money(fts ? ftsRate(y.package.ftsPerHead) : y.package.sdPerHead)}`;
+    const at = (rate: number) => `${money(rate)}${fts ? " less VAT" : ""}`;
+    if (id.endsWith("Base")) return `${R.includedGuests} guests at ${at(fts ? y.package.ftsPerHead : y.package.sdPerHead)}`;
     const bits: string[] = [];
     for (const g of R.guestTypes) {
-      const n = s[g.id], rate = fts ? ftsRate(y.extras[g.id].fts) : y.extras[g.id].sd;
-      if (n > 0 && rate > 0) bits.push(`${plural(n, g.child ? "child" : "adult", g.child ? "children" : "adults")} ${g.id.endsWith("Eve") ? "in the evening" : "in the day"} at ${money(rate)}`);
+      const n = s[g.id], rate = fts ? y.extras[g.id].fts : y.extras[g.id].sd;
+      if (n > 0 && rate > 0) bits.push(`${plural(n, g.child ? "child" : "adult", g.child ? "children" : "adults")} ${g.id.endsWith("Eve") ? "in the evening" : "in the day"} at ${at(rate)}`);
     }
     return bits.join(", ");
   }
